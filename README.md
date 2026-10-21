@@ -1,13 +1,19 @@
 # netkvm
 
 Use this Linux PC's keyboard and mouse on a Mac over the network. A hotkey
-(default `Ctrl+Alt+M`) switches between the two machines.
+(default `Ctrl+Alt+M`) switches between the two machines. The clipboard
+(text and images) is synced both ways, and files can be sent to the Mac.
 
 - **PC (`netkvm send`)**: reads keyboards and mice via evdev. While the Mac
   has focus, it grabs them exclusively (`EVIOCGRAB`) so Hyprland sees nothing,
   and forwards the raw events. It waits until every key is released before
   each switch, so neither side ends up with stuck keys.
 - **Mac (`netkvm recv`)**: injects the events with `CGEventPost`.
+- **Clipboard & files**: a second connection (so a big file never delays
+  input) syncs the clipboard both ways (text, PNG; Wayland via wl-clipboard,
+  macOS via NSPasteboard) and carries files and folders, which land in the
+  Mac's `~/Downloads`. Clipboard contents that password managers mark as
+  secret are never synced.
 - **Network**: TCP on port 24801, encrypted and authenticated with Noise
   (`NNpsk0`, shared 32-byte key). Typed passwords never cross the LAN in
   plain text.
@@ -64,6 +70,8 @@ systemctl --user daemon-reload
 systemctl --user enable --now netkvm   # or just `start` it from the bar widget
 ```
 
+`netkvm send-file PATH…` sends files or folders to the Mac,
+`netkvm clipboard on|off|toggle` switches clipboard sync, and
 `netkvm toggle` switches like the hotkey, via the control socket
 `$XDG_RUNTIME_DIR/netkvm.sock`. The sender writes its state to
 `$XDG_RUNTIME_DIR/netkvm.json`.
@@ -72,9 +80,11 @@ systemctl --user enable --now netkvm   # or just `start` it from the bar widget
 
 `linux/omarchy-widget/` → `~/.config/omarchy/plugins/leo.netkvm/`, then add
 `{ "id": "leo.netkvm" }` to the bar in `~/.config/omarchy/shell.json`.
-Keyboard icon = input on the PC, apple = input on the Mac, dimmed = not
-connected or not running. Left click switches (or starts the service), right
-click starts or stops the service.
+Keyboard icon = input on the PC, apple = input on the Mac, upload arrow =
+file transfer running, dimmed = not connected or not running. Left click
+switches (or starts the service). Right click opens a menu: send files
+(file picker, needs zenity), clipboard sync on/off, start/stop. Files
+dragged onto the icon are sent to the Mac.
 
 To test without a Mac: `netkvm recv --dry-run` prints the received events.
 
@@ -102,5 +112,6 @@ names, with or without the `KEY_` prefix).
 
 ## Not yet supported
 
-Switching at the screen edge, clipboard, media and volume keys, and
+Switching at the screen edge, sending files from the Mac to the PC (the
+protocol supports it, there's no Mac UI yet), media and volume keys, and
 hot-plugging devices (restart `send` after plugging one in).

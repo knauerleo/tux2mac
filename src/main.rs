@@ -1,3 +1,8 @@
+#[cfg(target_os = "linux")]
+mod clip_linux;
+#[cfg(target_os = "macos")]
+mod clip_mac;
+mod data;
 mod keymap;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -9,6 +14,7 @@ mod sender;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 const DEFAULT_PORT: u16 = 24801;
 
@@ -37,6 +43,16 @@ enum Cmd {
     },
     /// Switch the running sender between PC and Mac (like the hotkey).
     Toggle,
+    /// Send files or folders to the Mac (into its Downloads folder).
+    SendFile {
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
+    /// Turn clipboard sync on, off, or toggle it.
+    Clipboard {
+        #[arg(value_parser = ["on", "off", "toggle"])]
+        state: String,
+    },
     /// Receive keyboard and mouse input (macOS; elsewhere only --dry-run).
     Recv {
         #[arg(long, default_value_t = format!("[::]:{DEFAULT_PORT}"))]
@@ -64,6 +80,18 @@ enum Cmd {
     },
 }
 
+#[cfg(target_os = "macos")]
+fn platform_clipboard(jobs: std::sync::mpsc::Sender<data::Job>) -> Arc<dyn data::Clipboard> {
+    let c = clip_mac::MacClipboard::new();
+    c.watch(jobs);
+    Arc::new(c)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn platform_clipboard(_: std::sync::mpsc::Sender<data::Job>) -> Arc<dyn data::Clipboard> {
+    Arc::new(receiver::PrintClipboard)
+}
+
 fn default_key_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -82,9 +110,23 @@ fn main() -> Result<()> {
             hotkey: sender::parse_hotkey(&hotkey)?,
         })?,
         #[cfg(target_os = "linux")]
-        Cmd::Toggle => sender::send_toggle()?,
+        Cmd::Toggle => sender::control(&["toggle".into()])?,
+        #[cfg(target_os = "linux")]
+        Cmd::SendFile { paths } => {
+            let mut lines = Vec::new();
+            for p in paths {
+                let abs = std::fs::canonicalize(&p)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?;
+                lines.push(format!("send {}", abs.display()));
+            }
+            sender::control(&lines)?
+        }
+        #[cfg(target_os = "linux")]
+        Cmd::Clipboard { state } => sender::control(&[format!("clipboard {state}")])?,
         #[cfg(not(target_os = "linux"))]
-        Cmd::Toggle => anyhow::bail!("only implemented on Linux"),
+        Cmd::Toggle | Cmd::SendFile { .. } | Cmd::Clipboard { .. } => {
+            anyhow::bail!("only implemented on Linux")
+        }
         #[cfg(not(target_os = "linux"))]
         Cmd::Send { .. } => anyhow::bail!("sending is only implemented on Linux"),
         Cmd::Recv {
@@ -98,8 +140,21 @@ fn main() -> Result<()> {
             swap_alt_cmd,
         } => {
             let psk = proto::load_key(&key)?;
+            // Local clipboard changes; kept alive here even without a watcher.
+            let (job_tx, job_rx) = std::sync::mpsc::channel();
+            let clipboard: Arc<dyn data::Clipboard> = if dry_run {
+                Arc::new(receiver::PrintClipboard)
+            } else {
+                platform_clipboard(job_tx.clone())
+            };
+            let data = Arc::new(receiver::DataSide {
+                clipboard,
+                jobs: Mutex::new(job_rx),
+                shared: data::Shared::new(false),
+                dest_dir: receiver::default_dest_dir(),
+            });
             if dry_run {
-                receiver::run(&bind, &psk, &mut receiver::PrintSink)?;
+                receiver::run(&bind, &psk, &mut receiver::PrintSink, data)?;
                 return Ok(());
             }
             #[cfg(target_os = "macos")]
@@ -110,10 +165,11 @@ fn main() -> Result<()> {
                     invert_scroll,
                     keymap: keymap::KeymapOptions { swap_iso, swap_alt_cmd },
                 })?;
-                receiver::run(&bind, &psk, &mut sink)?;
+                receiver::run(&bind, &psk, &mut sink, data)?;
             }
             #[cfg(not(target_os = "macos"))]
             {
+                let _ = (data, job_tx);
                 let _ = (speed, scroll_speed, invert_scroll, swap_iso, swap_alt_cmd);
                 anyhow::bail!("injecting input is only implemented on macOS; use --dry-run");
             }

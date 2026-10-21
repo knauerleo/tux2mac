@@ -1,7 +1,9 @@
 //! Linux side: reads keyboards and mice via evdev and, while the Mac has
 //! focus, grabs them exclusively and forwards their events.
 
-use crate::proto::{Conn, Msg};
+use crate::clip_linux::{self, WaylandClipboard};
+use crate::data::{self, Events, Job, Shared};
+use crate::proto::{Channel, Conn, Msg};
 use anyhow::{Result, bail};
 use evdev::{Device, KeyCode, RelativeAxisCode};
 use std::collections::BTreeSet;
@@ -12,7 +14,9 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const EV_SYN: u16 = 0;
@@ -157,31 +161,38 @@ fn reader_thread(mut dev: Device, name: String, tx: Sender<Event>) {
     }
 }
 
+fn dial(host: &str, port: u16, psk: &[u8; 32], channel: Channel) -> Result<Conn> {
+    let mut last_err = None;
+    let mut stream = None;
+    // Try every address: the name may resolve to IPv6 first.
+    for addr in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let stream = match (stream, last_err) {
+        (Some(s), _) => s,
+        (None, Some(e)) => return Err(e.into()),
+        (None, None) => bail!("host did not resolve"),
+    };
+    // Input stays snappy: a stalled network must not block the event loop.
+    // Data transfers may legitimately take longer per write.
+    let write_timeout = match channel {
+        Channel::Input => 1,
+        Channel::Data => 10,
+    };
+    stream.set_write_timeout(Some(Duration::from_secs(write_timeout)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+    Conn::connect(stream, psk, channel)
+}
+
 fn connector_thread(host: String, port: u16, psk: [u8; 32], tx: Sender<Event>) {
     loop {
-        let result = (|| -> Result<Conn> {
-            let mut last_err = None;
-            let mut stream = None;
-            // Try every address: the name may resolve to IPv6 first.
-            for addr in (host.as_str(), port).to_socket_addrs()? {
-                match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
-                    Ok(s) => {
-                        stream = Some(s);
-                        break;
-                    }
-                    Err(e) => last_err = Some(e),
-                }
-            }
-            let stream = match (stream, last_err) {
-                (Some(s), _) => s,
-                (None, Some(e)) => return Err(e.into()),
-                (None, None) => bail!("host did not resolve"),
-            };
-            stream.set_write_timeout(Some(Duration::from_secs(1)))?;
-            stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-            Conn::connect(stream, &psk)
-        })();
-        match result {
+        match dial(&host, port, &psk, Channel::Input) {
             Ok(conn) => {
                 println!("connected to {host}:{port}");
                 let _ = tx.send(Event::Connected(conn));
@@ -192,6 +203,80 @@ fn connector_thread(host: String, port: u16, psk: [u8; 32], tx: Sender<Event>) {
                 std::thread::sleep(RECONNECT_DELAY);
             }
         }
+    }
+}
+
+/// Keeps the data channel (clipboard, files) connected.
+fn data_thread(
+    host: String,
+    port: u16,
+    psk: [u8; 32],
+    jobs: Receiver<Job>,
+    shared: Arc<Shared>,
+    events: SenderEvents,
+) {
+    loop {
+        match dial(&host, port, &psk, Channel::Data) {
+            Ok(conn) => {
+                let r = data::run_link(
+                    conn,
+                    &jobs,
+                    &WaylandClipboard,
+                    &events,
+                    &shared,
+                    &data::downloads_dir(),
+                );
+                match r {
+                    Ok(()) => return,
+                    Err(e) => eprintln!("data channel: {e:#}"),
+                }
+            }
+            // The input connector already logs unreachable hosts.
+            Err(_) => {}
+        }
+        std::thread::sleep(RECONNECT_DELAY);
+    }
+}
+
+/// Status updates and notifications for the data channel.
+struct SenderEvents {
+    status: Arc<Mutex<Status>>,
+}
+
+fn notify(urgency: &str, title: &str, body: &str) {
+    data::spawn_quiet("notify-send", &["-a", "netkvm", "-u", urgency, title, body]);
+}
+
+impl Events for SenderEvents {
+    fn link(&self, up: bool) {
+        let mut st = self.status.lock().unwrap();
+        st.data_connected = up;
+        if !up {
+            st.transfer = None;
+        }
+        st.publish();
+    }
+
+    fn sending(&self, progress: Option<(&str, u64, u64)>) {
+        let mut st = self.status.lock().unwrap();
+        st.transfer = progress.map(|(n, d, t)| (n.to_string(), d, t));
+        st.publish();
+    }
+
+    fn sent(&self, names: &[String]) {
+        notify("normal", "An den Mac gesendet", &data::describe(names));
+    }
+
+    fn received(&self, paths: &[PathBuf]) {
+        let names: Vec<String> = paths
+            .iter()
+            .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+            .collect();
+        notify("normal", "Vom Mac empfangen (Downloads)", &data::describe(&names));
+    }
+
+    fn failed(&self, message: &str) {
+        notify("critical", "netkvm: Senden fehlgeschlagen", message);
     }
 }
 
@@ -210,54 +295,147 @@ pub fn control_socket_path() -> PathBuf {
     runtime_dir().join("netkvm.sock")
 }
 
-/// Asks the running sender to switch, like the hotkey does.
-pub fn send_toggle() -> Result<()> {
+/// Sends commands to the running sender and prints its answer.
+pub fn control(lines: &[String]) -> Result<()> {
     let mut s = UnixStream::connect(control_socket_path())
         .map_err(|e| anyhow::anyhow!("netkvm send is not running ({e})"))?;
-    s.write_all(b"toggle\n")?;
-    Ok(())
+    for line in lines {
+        writeln!(s, "{line}")?;
+    }
+    s.shutdown(std::net::Shutdown::Write)?;
+    let mut reply = String::new();
+    BufReader::new(s).read_line(&mut reply)?;
+    match reply.trim() {
+        "ok" => Ok(()),
+        "" => bail!("no answer from netkvm send"),
+        err => bail!("{}", err.trim_start_matches("error: ")),
+    }
 }
 
-fn control_thread(listener: UnixListener, tx: Sender<Event>) {
-    for stream in listener.incoming().flatten() {
-        for line in BufReader::new(stream).lines().map_while(Result::ok) {
-            match line.trim() {
-                "toggle" => {
-                    if tx.send(Event::Toggle).is_err() {
-                        return;
-                    }
+struct Control {
+    tx: Sender<Event>,
+    jobs: Sender<Job>,
+    shared: Arc<Shared>,
+    status: Arc<Mutex<Status>>,
+}
+
+impl Control {
+    fn handle(&self, lines: Vec<String>) -> Result<()> {
+        let mut files = Vec::new();
+        for line in &lines {
+            let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
+            match cmd {
+                "toggle" => self.tx.send(Event::Toggle)?,
+                "send" => files.push(PathBuf::from(arg)),
+                "clipboard" => {
+                    let on = match arg {
+                        "on" => true,
+                        "off" => false,
+                        "toggle" => !self.shared.clipboard_sync.load(Ordering::SeqCst),
+                        _ => bail!("clipboard on|off|toggle"),
+                    };
+                    self.shared.clipboard_sync.store(on, Ordering::SeqCst);
+                    self.jobs.send(Job::ClipboardSync(on))?;
+                    let mut st = self.status.lock().unwrap();
+                    st.clipboard = on;
+                    st.publish();
                 }
-                other => eprintln!("control: unknown command {other:?}"),
+                other => bail!("unknown command {other:?}"),
             }
         }
+        if !files.is_empty() {
+            if !self.shared.connected.load(Ordering::SeqCst) {
+                bail!("nicht mit dem Mac verbunden");
+            }
+            self.jobs.send(Job::Files(files))?;
+        }
+        Ok(())
+    }
+}
+
+fn control_thread(listener: UnixListener, control: Control) {
+    for mut stream in listener.incoming().flatten() {
+        let lines: Vec<String> = match stream.try_clone() {
+            Ok(r) => BufReader::new(r).lines().map_while(Result::ok).collect(),
+            Err(_) => continue,
+        };
+        let reply = match control.handle(lines) {
+            Ok(()) => "ok".to_string(),
+            Err(e) => format!("error: {e:#}"),
+        };
+        let _ = writeln!(stream, "{reply}");
     }
 }
 
 struct Status {
     host: String,
-    last: Option<(bool, bool)>,
+    connected: bool,
+    remote: bool,
+    data_connected: bool,
+    clipboard: bool,
+    /// Outgoing transfer: label, bytes done, bytes total.
+    transfer: Option<(String, u64, u64)>,
+    last: String,
+}
+
+fn json_str(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 impl Status {
     fn new(host: String) -> Status {
-        Status { host, last: None }
+        Status {
+            host,
+            connected: false,
+            remote: false,
+            data_connected: false,
+            clipboard: true,
+            transfer: None,
+            last: String::new(),
+        }
+    }
+
+    fn set_input(&mut self, connected: bool, mode: Mode) {
+        self.connected = connected;
+        self.remote = matches!(mode, Mode::Remote | Mode::ToRemote);
+        self.publish();
     }
 
     /// Writes the status file atomically, only when something changed.
-    fn publish(&mut self, connected: bool, mode: Mode) {
-        let remote = matches!(mode, Mode::Remote | Mode::ToRemote);
-        if self.last == Some((connected, remote)) {
-            return;
-        }
-        self.last = Some((connected, remote));
-        let host = self.host.replace('\\', "\\\\").replace('"', "\\\"");
+    fn publish(&mut self) {
+        let transfer = match &self.transfer {
+            Some((name, done, total)) => format!(
+                "{{\"name\":{},\"done\":{done},\"total\":{total}}}",
+                json_str(name)
+            ),
+            None => "null".into(),
+        };
         let json = format!(
-            "{{\"host\":\"{host}\",\"connected\":{connected},\"remote\":{remote},\"pid\":{}}}\n",
+            "{{\"host\":{},\"connected\":{},\"remote\":{},\"data\":{},\"clipboard\":{},\"transfer\":{transfer},\"pid\":{}}}\n",
+            json_str(&self.host),
+            self.connected,
+            self.remote,
+            self.data_connected,
+            self.clipboard,
             std::process::id()
         );
+        if json == self.last {
+            return;
+        }
         let tmp = status_path().with_extension("json.tmp");
-        if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, status_path())) {
-            eprintln!("writing {}: {e}", status_path().display());
+        match std::fs::write(&tmp, &json).and_then(|_| std::fs::rename(&tmp, status_path())) {
+            Ok(()) => self.last = json,
+            Err(e) => eprintln!("writing {}: {e}", status_path().display()),
         }
     }
 }
@@ -302,7 +480,15 @@ pub fn run(opts: Options) -> Result<()> {
         bail!("no keyboard or mouse readable in /dev/input (is your user in the 'input' group?)");
     }
 
-    let mut status = Status::new(opts.host.clone());
+    let status = Arc::new(Mutex::new(Status::new(opts.host.clone())));
+    let shared = Shared::new(true);
+    let (job_tx, job_rx) = mpsc::channel();
+    clip_linux::watch(job_tx.clone());
+    {
+        let (host, port, psk) = (opts.host.clone(), opts.port, opts.psk);
+        let (shared, events) = (shared.clone(), SenderEvents { status: status.clone() });
+        std::thread::spawn(move || data_thread(host, port, psk, job_rx, shared, events));
+    }
     let spawn_connector = {
         let tx = tx.clone();
         move || {
@@ -326,7 +512,7 @@ pub fn run(opts: Options) -> Result<()> {
         }
     };
 
-    status.publish(false, mode);
+    status.lock().unwrap().set_input(false, mode);
     install_cleanup();
     {
         let tx = tx.clone();
@@ -339,7 +525,8 @@ pub fn run(opts: Options) -> Result<()> {
                 std::fs::remove_file(control_socket_path())?;
                 Ok(UnixListener::bind(control_socket_path())?)
             })?;
-        std::thread::spawn(move || control_thread(listener, tx));
+        let control = Control { tx, jobs: job_tx, shared, status: status.clone() };
+        std::thread::spawn(move || control_thread(listener, control));
     }
 
     println!("hotkey toggles between this PC and the Mac");
@@ -437,7 +624,7 @@ pub fn run(opts: Options) -> Result<()> {
             }
         }
 
-        status.publish(conn.is_some(), mode);
+        status.lock().unwrap().set_input(conn.is_some(), mode);
 
         if out.is_empty() && last_send.elapsed() >= PING_INTERVAL {
             out.push(Msg::Ping);
@@ -456,7 +643,7 @@ pub fn run(opts: Options) -> Result<()> {
                 mode = Mode::Local;
                 println!("-> PC (connection lost)");
             }
-            status.publish(false, mode);
+            status.lock().unwrap().set_input(false, mode);
             spawn_connector();
         }
     }

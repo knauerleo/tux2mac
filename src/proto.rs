@@ -5,6 +5,8 @@ use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 const NOISE_PARAMS: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
 const MAX_FRAME: usize = 65535;
@@ -125,10 +127,23 @@ pub fn generate_key() -> Result<String> {
     Ok(key.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// What a connection carries; sent inside the (encrypted) first handshake
+/// message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    /// Keyboard and mouse, PC → Mac only. Kept separate so a file transfer
+    /// can never delay input.
+    Input = 0,
+    /// Clipboard and files, both directions.
+    Data = 1,
+}
+
 /// An established, encrypted connection.
 pub struct Conn {
     stream: TcpStream,
-    noise: snow::TransportState,
+    noise: Arc<snow::StatelessTransportState>,
+    send_nonce: u64,
+    recv_nonce: u64,
     buf: Vec<u8>,
 }
 
@@ -151,27 +166,23 @@ fn read_frame(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Result<()> {
 impl Conn {
     /// Sender side: initiates the Noise handshake.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub fn connect(mut stream: TcpStream, psk: &[u8; 32]) -> Result<Conn> {
+    pub fn connect(mut stream: TcpStream, psk: &[u8; 32], channel: Channel) -> Result<Conn> {
         stream.set_nodelay(true)?;
         let mut hs = snow::Builder::new(NOISE_PARAMS.parse()?)
             .psk(0, psk)?
             .build_initiator()?;
         let mut buf = vec![0u8; MAX_FRAME];
-        let n = hs.write_message(&[], &mut buf)?;
+        let n = hs.write_message(&[channel as u8], &mut buf)?;
         write_frame(&mut stream, &buf[..n])?;
         let mut msg = Vec::new();
         read_frame(&mut stream, &mut msg)?;
         hs.read_message(&msg, &mut buf)
             .context("handshake failed (different key on the other side?)")?;
-        Ok(Conn {
-            stream,
-            noise: hs.into_transport_mode()?,
-            buf,
-        })
+        Ok(Conn::new(stream, hs.into_stateless_transport_mode()?, buf))
     }
 
     /// Receiver side: answers the Noise handshake.
-    pub fn accept(mut stream: TcpStream, psk: &[u8; 32]) -> Result<Conn> {
+    pub fn accept(mut stream: TcpStream, psk: &[u8; 32]) -> Result<(Conn, Channel)> {
         stream.set_nodelay(true)?;
         let mut hs = snow::Builder::new(NOISE_PARAMS.parse()?)
             .psk(0, psk)?
@@ -179,15 +190,57 @@ impl Conn {
         let mut buf = vec![0u8; MAX_FRAME];
         let mut msg = Vec::new();
         read_frame(&mut stream, &mut msg)?;
-        hs.read_message(&msg, &mut buf)
+        let n = hs
+            .read_message(&msg, &mut buf)
             .context("handshake failed (different key on the other side?)")?;
+        let channel = match buf[..n] {
+            [0] => Channel::Input,
+            [1] => Channel::Data,
+            _ => bail!("unknown channel (sender is a different netkvm version?)"),
+        };
         let n = hs.write_message(&[], &mut buf)?;
         write_frame(&mut stream, &buf[..n])?;
-        Ok(Conn {
-            stream,
-            noise: hs.into_transport_mode()?,
-            buf,
-        })
+        Ok((Conn::new(stream, hs.into_stateless_transport_mode()?, buf), channel))
+    }
+
+    fn new(stream: TcpStream, noise: snow::StatelessTransportState, buf: Vec<u8>) -> Conn {
+        Conn { stream, noise: Arc::new(noise), send_nonce: 0, recv_nonce: 0, buf }
+    }
+
+    /// Splits into independent reading and writing halves, for use from two
+    /// threads. Each direction keeps its own nonce counter.
+    pub fn split(self) -> Result<(Conn, Conn)> {
+        let reader = Conn {
+            stream: self.stream.try_clone()?,
+            noise: self.noise.clone(),
+            send_nonce: u64::MAX,
+            recv_nonce: self.recv_nonce,
+            buf: vec![0u8; MAX_FRAME],
+        };
+        let writer = Conn { recv_nonce: u64::MAX, ..self };
+        Ok((reader, writer))
+    }
+
+    pub fn set_read_timeout(&self, t: Option<Duration>) -> Result<()> {
+        Ok(self.stream.set_read_timeout(t)?)
+    }
+
+    pub fn shutdown(&self) {
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+
+    pub fn send_raw(&mut self, plain: &[u8]) -> Result<()> {
+        let n = self.noise.write_message(self.send_nonce, plain, &mut self.buf)?;
+        self.send_nonce += 1;
+        write_frame(&mut self.stream, &self.buf[..n])
+    }
+
+    pub fn recv_raw(&mut self) -> Result<&[u8]> {
+        let mut frame = Vec::new();
+        read_frame(&mut self.stream, &mut frame)?;
+        let n = self.noise.read_message(self.recv_nonce, &frame, &mut self.buf)?;
+        self.recv_nonce += 1;
+        Ok(&self.buf[..n])
     }
 
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -196,15 +249,87 @@ impl Conn {
         for m in msgs {
             m.encode(&mut plain);
         }
-        let n = self.noise.write_message(&plain, &mut self.buf)?;
-        write_frame(&mut self.stream, &self.buf[..n])
+        self.send_raw(&plain)
     }
 
     pub fn recv(&mut self) -> Result<Vec<Msg>> {
-        let mut frame = Vec::new();
-        read_frame(&mut self.stream, &mut frame)?;
-        let n = self.noise.read_message(&frame, &mut self.buf)?;
-        Msg::decode_all(&self.buf[..n])
+        Msg::decode_all(self.recv_raw()?)
+    }
+}
+
+/// Largest payload of one data frame (Noise caps messages at 64 KiB).
+pub const CHUNK_SIZE: usize = 60 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobKind {
+    ClipText = 0,
+    ClipPng = 1,
+    File = 2,
+}
+
+/// Messages on the data channel. Blobs (clipboard contents, files) are sent
+/// as Start, any number of Chunks, then End.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataMsg {
+    Ping,
+    Start { id: u32, kind: BlobKind, size: u64, name: String },
+    Chunk { id: u32, data: Vec<u8> },
+    End { id: u32 },
+    /// The PC turned clipboard sync on or off.
+    ClipboardSync(bool),
+}
+
+impl DataMsg {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self {
+            DataMsg::Ping => out.push(0),
+            DataMsg::Start { id, kind, size, name } => {
+                out.push(1);
+                out.extend_from_slice(&id.to_le_bytes());
+                out.push(*kind as u8);
+                out.extend_from_slice(&size.to_le_bytes());
+                out.extend_from_slice(name.as_bytes());
+            }
+            DataMsg::Chunk { id, data } => {
+                out.push(2);
+                out.extend_from_slice(&id.to_le_bytes());
+                out.extend_from_slice(data);
+            }
+            DataMsg::End { id } => {
+                out.push(3);
+                out.extend_from_slice(&id.to_le_bytes());
+            }
+            DataMsg::ClipboardSync(on) => {
+                out.push(4);
+                out.push(*on as u8);
+            }
+        }
+        out
+    }
+
+    pub fn decode(buf: &[u8]) -> Result<DataMsg> {
+        let id = |b: &[u8]| -> Result<u32> {
+            Ok(u32::from_le_bytes(b.get(1..5).context("truncated")?.try_into()?))
+        };
+        Ok(match buf.first() {
+            Some(0) => DataMsg::Ping,
+            Some(1) => DataMsg::Start {
+                id: id(buf)?,
+                kind: match buf.get(5) {
+                    Some(0) => BlobKind::ClipText,
+                    Some(1) => BlobKind::ClipPng,
+                    Some(2) => BlobKind::File,
+                    _ => bail!("unknown blob kind"),
+                },
+                size: u64::from_le_bytes(buf.get(6..14).context("truncated")?.try_into()?),
+                name: String::from_utf8(buf[14..].to_vec())?,
+            },
+            Some(2) => DataMsg::Chunk { id: id(buf)?, data: buf[5..].to_vec() },
+            Some(3) => DataMsg::End { id: id(buf)? },
+            Some(4) => DataMsg::ClipboardSync(buf.get(1) == Some(&1)),
+            _ => bail!("unknown data message"),
+        })
     }
 }
 
@@ -220,10 +345,12 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (s, _) = listener.accept().unwrap();
-            let mut conn = Conn::accept(s, &key).unwrap();
+            let (mut conn, ch) = Conn::accept(s, &key).unwrap();
+            assert_eq!(ch, Channel::Input);
             conn.recv().unwrap()
         });
-        let mut conn = Conn::connect(TcpStream::connect(addr).unwrap(), &key).unwrap();
+        let mut conn =
+            Conn::connect(TcpStream::connect(addr).unwrap(), &key, Channel::Input).unwrap();
         let msgs = vec![
             Msg::Enter,
             Msg::Motion { dx: -3, dy: 70000 },
@@ -248,7 +375,39 @@ mod tests {
             let (s, _) = listener.accept().unwrap();
             Conn::accept(s, &[1u8; 32]).is_err()
         });
-        let _ = Conn::connect(TcpStream::connect(addr).unwrap(), &[2u8; 32]);
+        let _ = Conn::connect(TcpStream::connect(addr).unwrap(), &[2u8; 32], Channel::Input);
         assert!(server.join().unwrap());
+    }
+
+    #[test]
+    fn split_full_duplex_data() {
+        let key = [9u8; 32];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let (conn, ch) = Conn::accept(s, &key).unwrap();
+            assert_eq!(ch, Channel::Data);
+            let (mut r, mut w) = conn.split().unwrap();
+            // Echo three messages back.
+            for _ in 0..3 {
+                let m = DataMsg::decode(r.recv_raw().unwrap()).unwrap();
+                w.send_raw(&m.encode()).unwrap();
+            }
+        });
+        let conn = Conn::connect(TcpStream::connect(addr).unwrap(), &key, Channel::Data).unwrap();
+        let (mut r, mut w) = conn.split().unwrap();
+        let msgs = vec![
+            DataMsg::Start { id: 7, kind: BlobKind::File, size: 1 << 40, name: "a/ä.txt".into() },
+            DataMsg::Chunk { id: 7, data: vec![0xAB; CHUNK_SIZE] },
+            DataMsg::ClipboardSync(true),
+        ];
+        for m in &msgs {
+            w.send_raw(&m.encode()).unwrap();
+        }
+        for m in &msgs {
+            assert_eq!(&DataMsg::decode(r.recv_raw().unwrap()).unwrap(), m);
+        }
+        server.join().unwrap();
     }
 }
