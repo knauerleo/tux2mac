@@ -24,6 +24,12 @@ BarWidget {
   readonly property bool connected: running && state.connected === true
   readonly property bool remote: connected && state.remote === true
 
+  // The unit dies within milliseconds if it can't read /dev/input, so check
+  // it shortly after starting and say why instead of silently staying dim.
+  readonly property string startCommand: "systemctl --user reset-failed netkvm; systemctl --user start netkvm; sleep 1; "
+    + "systemctl --user is-active -q netkvm || notify-send -u critical 'netkvm startet nicht' "
+    + "\"$(journalctl --user -u netkvm -n 20 -o cat | grep -i error | tail -n1 | tail -c 200)\""
+
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -53,11 +59,11 @@ BarWidget {
     }
     onPressed: function(b) {
       if (b === Qt.RightButton)
-        root.bar.run(root.running ? "systemctl --user stop netkvm" : "systemctl --user start netkvm")
+        root.bar.run(root.running ? "systemctl --user stop netkvm" : root.startCommand)
       else if (root.running)
         root.bar.run("$HOME/.local/bin/netkvm toggle")
       else
-        root.bar.run("systemctl --user start netkvm")
+        root.bar.run(root.startCommand)
     }
   }
 }
