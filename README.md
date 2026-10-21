@@ -1,0 +1,73 @@
+# netkvm
+
+Use this Linux PC's keyboard and mouse on a Mac over the network. A hotkey
+(default `Ctrl+Alt+M`) switches between the two machines.
+
+- **PC (`netkvm send`)**: reads keyboards and mice via evdev. While the Mac
+  has focus, it grabs them exclusively (`EVIOCGRAB`) so Hyprland sees nothing,
+  and forwards the raw events. It waits until every key is released before
+  each switch, so neither side ends up with stuck keys.
+- **Mac (`netkvm recv`)**: injects the events with `CGEventPost`.
+- **Network**: TCP on port 24801, encrypted and authenticated with Noise
+  (`NNpsk0`, shared 32-byte key). Typed passwords never cross the LAN in
+  plain text.
+
+## Setup
+
+```sh
+# PC: build and create the shared key
+cargo build --release
+mkdir -p ~/.config/netkvm
+target/release/netkvm keygen > ~/.config/netkvm/key
+chmod 600 ~/.config/netkvm/key
+
+# PC: read access to /dev/input (log out and back in afterwards)
+sudo usermod -aG input $USER
+```
+
+On the Mac (needs Rust: `curl https://sh.rustup.rs -sSf | sh`):
+
+```sh
+cargo build --release
+mkdir -p ~/.config/netkvm   # copy the same key file here, chmod 600
+target/release/netkvm recv
+```
+
+On first start, macOS asks for **Accessibility** permission (System Settings
+→ Privacy & Security → Accessibility). Grant it to the terminal or the
+binary, then restart `recv`. Without it, events are silently dropped.
+
+Then on the PC:
+
+```sh
+target/release/netkvm send my-mac.local
+```
+
+To test without a Mac: `netkvm recv --dry-run` prints the received events.
+
+## Options
+
+| `recv` flag        | Effect                                                   |
+|--------------------|----------------------------------------------------------|
+| `--speed 1.5`      | Mouse speed multiplier                                   |
+| `--scroll-speed 3` | Lines per wheel notch                                    |
+| `--invert-scroll`  | "Natural" scroll direction                               |
+| `--swap-iso`       | Swap the `^` and `<>` keys if they come out swapped      |
+| `--swap-alt-cmd`   | Alt → ⌘, Super → ⌥ (Mac positions) instead of Super → ⌘ |
+
+`send --hotkey LEFTCTRL+LEFTALT+M` sets the switch combination (evdev key
+names, with or without the `KEY_` prefix).
+
+## Escape hatches
+
+- The hotkey works even when the Mac is unreachable: the PC takes its input
+  back.
+- If a key-up gets lost and a switch can't complete, it is forced (or
+  cancelled) after 1.5 s.
+- If the connection drops, the PC releases the grab immediately. On the Mac,
+  everything still held is released after 6 s without a ping.
+
+## Not yet supported
+
+Switching at the screen edge, clipboard, media and volume keys, and
+hot-plugging devices (restart `send` after plugging one in).
