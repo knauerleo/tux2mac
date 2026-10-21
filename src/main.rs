@@ -37,7 +37,7 @@ enum Cmd {
     },
     /// Receive keyboard and mouse input (macOS; elsewhere only --dry-run).
     Recv {
-        #[arg(long, default_value_t = format!("0.0.0.0:{DEFAULT_PORT}"))]
+        #[arg(long, default_value_t = format!("[::]:{DEFAULT_PORT}"))]
         bind: String,
         #[arg(long, default_value_os_t = default_key_path())]
         key: PathBuf,

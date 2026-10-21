@@ -2,7 +2,7 @@
 //! focus, grabs them exclusively and forwards their events.
 
 use crate::proto::{Conn, Msg};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use evdev::{Device, KeyCode, RelativeAxisCode};
 use std::collections::BTreeSet;
 use std::net::{TcpStream, ToSocketAddrs};
@@ -153,11 +153,23 @@ fn reader_thread(mut dev: Device, name: String, tx: Sender<Event>) {
 fn connector_thread(host: String, port: u16, psk: [u8; 32], tx: Sender<Event>) {
     loop {
         let result = (|| -> Result<Conn> {
-            let addr = (host.as_str(), port)
-                .to_socket_addrs()?
-                .next()
-                .context("host did not resolve")?;
-            let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))?;
+            let mut last_err = None;
+            let mut stream = None;
+            // Try every address: the name may resolve to IPv6 first.
+            for addr in (host.as_str(), port).to_socket_addrs()? {
+                match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
+                    Ok(s) => {
+                        stream = Some(s);
+                        break;
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            let stream = match (stream, last_err) {
+                (Some(s), _) => s,
+                (None, Some(e)) => return Err(e.into()),
+                (None, None) => bail!("host did not resolve"),
+            };
             stream.set_write_timeout(Some(Duration::from_secs(1)))?;
             stream.set_read_timeout(Some(Duration::from_secs(3)))?;
             Conn::connect(stream, &psk)
