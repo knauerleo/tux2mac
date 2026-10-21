@@ -35,6 +35,8 @@ enum Cmd {
         #[arg(long, default_value = "LEFTCTRL+LEFTALT+M")]
         hotkey: String,
     },
+    /// Switch the running sender between PC and Mac (like the hotkey).
+    Toggle,
     /// Receive keyboard and mouse input (macOS; elsewhere only --dry-run).
     Recv {
         #[arg(long, default_value_t = format!("[::]:{DEFAULT_PORT}"))]
@@ -79,6 +81,10 @@ fn main() -> Result<()> {
             psk: proto::load_key(&key)?,
             hotkey: sender::parse_hotkey(&hotkey)?,
         })?,
+        #[cfg(target_os = "linux")]
+        Cmd::Toggle => sender::send_toggle()?,
+        #[cfg(not(target_os = "linux"))]
+        Cmd::Toggle => anyhow::bail!("only implemented on Linux"),
         #[cfg(not(target_os = "linux"))]
         Cmd::Send { .. } => anyhow::bail!("sending is only implemented on Linux"),
         Cmd::Recv {

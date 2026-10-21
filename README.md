@@ -54,6 +54,28 @@ Then on the PC:
 target/release/netkvm send my-mac.local
 ```
 
+Or run it as a user service (needs the `input` group in your login
+session, i.e. after logging out and back in):
+
+```sh
+cp target/release/netkvm ~/.local/bin/
+cp linux/netkvm.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now netkvm   # or just `start` it from the bar widget
+```
+
+`netkvm toggle` switches like the hotkey, via the control socket
+`$XDG_RUNTIME_DIR/netkvm.sock`. The sender writes its state to
+`$XDG_RUNTIME_DIR/netkvm.json`.
+
+### Omarchy bar widget
+
+`linux/omarchy-widget/` → `~/.config/omarchy/plugins/leo.netkvm/`, then add
+`{ "id": "leo.netkvm" }` to the bar in `~/.config/omarchy/shell.json`.
+Keyboard icon = input on the PC, apple = input on the Mac, dimmed = not
+connected or not running. Left click switches (or starts the service), right
+click starts or stops the service.
+
 To test without a Mac: `netkvm recv --dry-run` prints the received events.
 
 ## Options

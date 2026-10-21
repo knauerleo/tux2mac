@@ -6,7 +6,12 @@ use anyhow::{Result, bail};
 use evdev::{Device, KeyCode, RelativeAxisCode};
 use std::collections::BTreeSet;
 use std::net::{TcpStream, ToSocketAddrs};
+use std::ffi::CString;
+use std::io::{BufRead, BufReader, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -36,6 +41,8 @@ enum Event {
     Input(Vec<Msg>),
     DeviceGone(String),
     Connected(Conn),
+    /// Switch requested via the control socket (`netkvm toggle`).
+    Toggle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +195,96 @@ fn connector_thread(host: String, port: u16, psk: [u8; 32], tx: Sender<Event>) {
     }
 }
 
+fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// The bar widget watches this file.
+fn status_path() -> PathBuf {
+    runtime_dir().join("netkvm.json")
+}
+
+pub fn control_socket_path() -> PathBuf {
+    runtime_dir().join("netkvm.sock")
+}
+
+/// Asks the running sender to switch, like the hotkey does.
+pub fn send_toggle() -> Result<()> {
+    let mut s = UnixStream::connect(control_socket_path())
+        .map_err(|e| anyhow::anyhow!("netkvm send is not running ({e})"))?;
+    s.write_all(b"toggle\n")?;
+    Ok(())
+}
+
+fn control_thread(listener: UnixListener, tx: Sender<Event>) {
+    for stream in listener.incoming().flatten() {
+        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            match line.trim() {
+                "toggle" => {
+                    if tx.send(Event::Toggle).is_err() {
+                        return;
+                    }
+                }
+                other => eprintln!("control: unknown command {other:?}"),
+            }
+        }
+    }
+}
+
+struct Status {
+    host: String,
+    last: Option<(bool, bool)>,
+}
+
+impl Status {
+    fn new(host: String) -> Status {
+        Status { host, last: None }
+    }
+
+    /// Writes the status file atomically, only when something changed.
+    fn publish(&mut self, connected: bool, mode: Mode) {
+        let remote = matches!(mode, Mode::Remote | Mode::ToRemote);
+        if self.last == Some((connected, remote)) {
+            return;
+        }
+        self.last = Some((connected, remote));
+        let host = self.host.replace('\\', "\\\\").replace('"', "\\\"");
+        let json = format!(
+            "{{\"host\":\"{host}\",\"connected\":{connected},\"remote\":{remote},\"pid\":{}}}\n",
+            std::process::id()
+        );
+        let tmp = status_path().with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, status_path())) {
+            eprintln!("writing {}: {e}", status_path().display());
+        }
+    }
+}
+
+static CLEANUP_PATHS: OnceLock<[CString; 2]> = OnceLock::new();
+
+extern "C" fn cleanup_and_exit(_sig: libc::c_int) {
+    // Only async-signal-safe calls here. The kernel drops our grabs on exit.
+    if let Some(paths) = CLEANUP_PATHS.get() {
+        for p in paths {
+            unsafe { libc::unlink(p.as_ptr()) };
+        }
+    }
+    unsafe { libc::_exit(0) };
+}
+
+/// Removes the status file and control socket on Ctrl+C / SIGTERM, so the
+/// widget doesn't show a sender that is gone.
+fn install_cleanup() {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: PathBuf| CString::new(p.as_os_str().as_bytes()).unwrap();
+    let _ = CLEANUP_PATHS.set([c(status_path()), c(control_socket_path())]);
+    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        unsafe { libc::signal(sig, cleanup_and_exit as *const () as libc::sighandler_t) };
+    }
+}
+
 pub fn run(opts: Options) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let mut fds = Vec::new();
@@ -205,6 +302,7 @@ pub fn run(opts: Options) -> Result<()> {
         bail!("no keyboard or mouse readable in /dev/input (is your user in the 'input' group?)");
     }
 
+    let mut status = Status::new(opts.host.clone());
     let spawn_connector = {
         let tx = tx.clone();
         move || {
@@ -228,6 +326,22 @@ pub fn run(opts: Options) -> Result<()> {
         }
     };
 
+    status.publish(false, mode);
+    install_cleanup();
+    {
+        let tx = tx.clone();
+        let listener = UnixListener::bind(control_socket_path())
+            .or_else(|_| {
+                // Left over from a crash, or another instance is running.
+                if UnixStream::connect(control_socket_path()).is_ok() {
+                    bail!("netkvm send is already running");
+                }
+                std::fs::remove_file(control_socket_path())?;
+                Ok(UnixListener::bind(control_socket_path())?)
+            })?;
+        std::thread::spawn(move || control_thread(listener, tx));
+    }
+
     println!("hotkey toggles between this PC and the Mac");
     loop {
         let event = match rx.recv_timeout(PING_INTERVAL) {
@@ -237,8 +351,10 @@ pub fn run(opts: Options) -> Result<()> {
         };
 
         let mut out = Vec::new();
+        let mut toggle = false;
         match event {
             Some(Event::Connected(c)) => conn = Some(c),
+            Some(Event::Toggle) => toggle = true,
             Some(Event::DeviceGone(name)) => eprintln!("lost device {name}"),
             Some(Event::Input(batch)) => {
                 let mut hotkey_hit = false;
@@ -268,25 +384,27 @@ pub fn run(opts: Options) -> Result<()> {
                 if mode == Mode::Remote && !hotkey_hit {
                     out.extend(batch);
                 }
-                if hotkey_hit {
-                    match mode {
-                        Mode::Local if conn.is_some() => {
-                            println!("-> Mac");
-                            mode = Mode::ToRemote;
-                            switch_started = Instant::now();
-                        }
-                        Mode::Local => eprintln!("hotkey ignored: not connected"),
-                        Mode::Remote => {
-                            println!("-> PC");
-                            out.push(Msg::Leave);
-                            mode = Mode::ToLocal;
-                            switch_started = Instant::now();
-                        }
-                        Mode::ToRemote | Mode::ToLocal => {}
-                    }
-                }
+                toggle = hotkey_hit;
             }
             None => {}
+        }
+
+        if toggle {
+            match mode {
+                Mode::Local if conn.is_some() => {
+                    println!("-> Mac");
+                    mode = Mode::ToRemote;
+                    switch_started = Instant::now();
+                }
+                Mode::Local => eprintln!("switch ignored: not connected"),
+                Mode::Remote => {
+                    println!("-> PC");
+                    out.push(Msg::Leave);
+                    mode = Mode::ToLocal;
+                    switch_started = Instant::now();
+                }
+                Mode::ToRemote | Mode::ToLocal => {}
+            }
         }
 
         if held.is_empty() {
@@ -319,6 +437,8 @@ pub fn run(opts: Options) -> Result<()> {
             }
         }
 
+        status.publish(conn.is_some(), mode);
+
         if out.is_empty() && last_send.elapsed() >= PING_INTERVAL {
             out.push(Msg::Ping);
         }
@@ -336,6 +456,7 @@ pub fn run(opts: Options) -> Result<()> {
                 mode = Mode::Local;
                 println!("-> PC (connection lost)");
             }
+            status.publish(false, mode);
             spawn_connector();
         }
     }
