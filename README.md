@@ -33,9 +33,20 @@ mkdir -p ~/.config/netkvm   # copy the same key file here, chmod 600
 target/release/netkvm recv
 ```
 
+To run it in the background at login, install it as a LaunchAgent:
+
+```sh
+mkdir -p ~/.local/bin && cp target/release/netkvm ~/.local/bin/
+cp mac/de.leo.netkvm.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.leo.netkvm.plist
+```
+
 On first start, macOS asks for **Accessibility** permission (System Settings
-→ Privacy & Security → Accessibility). Grant it to the terminal or the
-binary, then restart `recv`. Without it, events are silently dropped.
+→ Privacy & Security → Accessibility). Turn it on for `netkvm`, then
+restart it: `launchctl kickstart -k gui/$(id -u)/de.leo.netkvm`. Without
+the permission, events are silently dropped (see `/tmp/netkvm.log`). Every
+rebuild changes the binary's signature, so the permission has to be
+granted again after updating.
 
 Then on the PC:
 

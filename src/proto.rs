@@ -37,6 +37,7 @@ pub enum Msg {
 }
 
 impl Msg {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn encode(&self, out: &mut Vec<u8>) {
         match *self {
             Msg::Ping => out.push(0),
@@ -149,6 +150,7 @@ fn read_frame(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Result<()> {
 
 impl Conn {
     /// Sender side: initiates the Noise handshake.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn connect(mut stream: TcpStream, psk: &[u8; 32]) -> Result<Conn> {
         stream.set_nodelay(true)?;
         let mut hs = snow::Builder::new(NOISE_PARAMS.parse()?)
@@ -188,6 +190,7 @@ impl Conn {
         })
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn send(&mut self, msgs: &[Msg]) -> Result<()> {
         let mut plain = Vec::with_capacity(msgs.len() * 9);
         for m in msgs {

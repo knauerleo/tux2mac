@@ -5,6 +5,10 @@ use crate::keymap::{self, FLAG_CAPS_LOCK, KVK_CAPS_LOCK, KeymapOptions};
 use crate::proto::Msg;
 use crate::receiver::Sink;
 use anyhow::{Result, anyhow};
+use core_foundation::base::TCFType;
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
@@ -20,7 +24,16 @@ const DOUBLE_CLICK_DISTANCE: f64 = 5.0;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
-    fn AXIsProcessTrusted() -> bool;
+    static kAXTrustedCheckOptionPrompt: CFStringRef;
+    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
+}
+
+/// Checks the Accessibility permission; if missing, macOS shows its dialog
+/// that leads to the settings page with this binary already listed.
+fn accessibility_trusted() -> bool {
+    let key = unsafe { CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt) };
+    let options = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value())]);
+    unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) }
 }
 
 pub struct Options {
@@ -71,7 +84,7 @@ fn cg_button(n: u32) -> CGMouseButton {
 
 impl MacSink {
     pub fn new(opts: Options) -> Result<MacSink> {
-        if !unsafe { AXIsProcessTrusted() } {
+        if !accessibility_trusted() {
             eprintln!(
                 "warning: no Accessibility permission, input will be ignored.\n\
                  Allow this program (or your terminal) under System Settings → \
