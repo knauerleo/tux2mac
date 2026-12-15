@@ -2,6 +2,7 @@
 name = "netkvm"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "Share this PC's keyboard and mouse with a Mac over the network"
 
 [dependencies]

@@ -43,7 +43,7 @@ To run it in the background at login, install it as a LaunchAgent:
 
 ```sh
 mkdir -p ~/.local/bin && cp target/release/netkvm ~/.local/bin/
-cp mac/de.leo.netkvm.plist ~/Library/LaunchAgents/
+sed "s/YOUR_USER/$USER/" mac/de.leo.netkvm.plist > ~/Library/LaunchAgents/de.leo.netkvm.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/de.leo.netkvm.plist
 ```
 
@@ -60,7 +60,10 @@ Then on the PC:
 target/release/netkvm send my-mac.local
 ```
 
-Or run it as a user service (needs the `input` group in your login
+Replace `my-mac.local` with your Mac's hostname or IP address.
+
+Or run it as a user service (set the same address in
+`linux/netkvm.service` first; needs the `input` group in your login
 session, i.e. after logging out and back in):
 
 ```sh
@@ -115,3 +118,7 @@ names, with or without the `KEY_` prefix).
 Switching at the screen edge, sending files from the Mac to the PC (the
 protocol supports it, there's no Mac UI yet), media and volume keys, and
 hot-plugging devices (restart `send` after plugging one in).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
