@@ -196,7 +196,7 @@ impl Conn {
         let channel = match buf[..n] {
             [0] => Channel::Input,
             [1] => Channel::Data,
-            _ => bail!("unknown channel (sender is a different netkvm version?)"),
+            _ => bail!("unknown channel (sender is a different tux2mac version?)"),
         };
         let n = hs.write_message(&[], &mut buf)?;
         write_frame(&mut stream, &buf[..n])?;

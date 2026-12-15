@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "leo.netkvm",
-  "name": "netkvm",
+  "id": "leo.tux2mac",
+  "name": "tux2mac",
   "version": "1.0.0",
   "author": "leo",
   "license": "MIT",
-  "description": "Shows whether keyboard and mouse go to this PC or the Mac (netkvm), and switches on click.",
+  "description": "Shows whether keyboard and mouse go to this PC or the Mac (tux2mac), and switches on click.",
   "kinds": [
     "bar-widget"
   ],
@@ -13,7 +13,7 @@
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "netkvm",
+    "displayName": "tux2mac",
     "description": "Switch keyboard and mouse between PC and Mac",
     "category": "System",
     "aliases": [

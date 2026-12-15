@@ -6,8 +6,8 @@ import Quickshell.Io
 import qs.Commons
 import qs.Ui
 
-// netkvm: shows where keyboard and mouse currently go. The sender
-// (systemd user unit netkvm.service) writes $XDG_RUNTIME_DIR/netkvm.json
+// tux2mac: shows where keyboard and mouse currently go. The sender
+// (systemd user unit tux2mac.service) writes $XDG_RUNTIME_DIR/tux2mac.json
 // on every change and removes it on exit, so no polling is needed.
 //
 // Left click: switch PC ↔ Mac (or start the service if it isn't running).
@@ -15,16 +15,16 @@ import qs.Ui
 // Drop files on the icon: send them to the Mac's Downloads folder.
 Panel {
   id: root
-  moduleName: "leo.netkvm"
-  ipcTarget: "leo.netkvm"
+  moduleName: "leo.tux2mac"
+  ipcTarget: "leo.tux2mac"
 
   // nf-md-keyboard (U+F030C), nf-md-apple (U+F0035), nf-md-upload (U+F0552)
   readonly property string keyboardGlyph: "\u{F030C}"
   readonly property string appleGlyph: "\u{F0035}"
   readonly property string uploadGlyph: "\u{F0552}"
 
-  readonly property string statePath: Quickshell.env("XDG_RUNTIME_DIR") + "/netkvm.json"
-  readonly property string netkvm: Quickshell.env("HOME") + "/.local/bin/netkvm"
+  readonly property string statePath: Quickshell.env("XDG_RUNTIME_DIR") + "/tux2mac.json"
+  readonly property string tux2mac: Quickshell.env("HOME") + "/.local/bin/tux2mac"
   property var state: null
 
   readonly property bool running: state !== null
@@ -37,7 +37,7 @@ Panel {
     ? Math.floor(100 * transfer.done / transfer.total) : 0
 
   readonly property string sendScript: {
-    var u = String(Qt.resolvedUrl("bin/netkvm-send"))
+    var u = String(Qt.resolvedUrl("bin/tux2mac-send"))
     if (u.indexOf("file://") === 0) u = u.slice(7)
     try { u = decodeURIComponent(u) } catch (e) {}
     return u
@@ -45,9 +45,9 @@ Panel {
 
   // The unit dies within milliseconds if it can't read /dev/input, so check
   // it shortly after starting and say why instead of silently staying dim.
-  readonly property string startCommand: "systemctl --user reset-failed netkvm; systemctl --user start netkvm; sleep 1; "
-    + "systemctl --user is-active -q netkvm || notify-send -u critical 'netkvm startet nicht' "
-    + "\"$(journalctl --user -u netkvm -n 20 -o cat | grep -i error | tail -n1 | tail -c 200)\""
+  readonly property string startCommand: "systemctl --user reset-failed tux2mac; systemctl --user start tux2mac; sleep 1; "
+    + "systemctl --user is-active -q tux2mac || notify-send -u critical 'tux2mac startet nicht' "
+    + "\"$(journalctl --user -u tux2mac -n 20 -o cat | grep -i error | tail -n1 | tail -c 200)\""
 
   function sendFiles(paths) {
     Quickshell.execDetached(["bash", root.sendScript].concat(paths))
@@ -87,9 +87,9 @@ Panel {
 
   function activate(id) {
     if (id === "send") sendFiles([])
-    else if (id === "clipboard") Quickshell.execDetached([netkvm, "clipboard", "toggle"])
-    else if (id === "toggle") Quickshell.execDetached([netkvm, "toggle"])
-    else if (id === "stop") root.bar.run("systemctl --user stop netkvm")
+    else if (id === "clipboard") Quickshell.execDetached([tux2mac, "clipboard", "toggle"])
+    else if (id === "toggle") Quickshell.execDetached([tux2mac, "toggle"])
+    else if (id === "stop") root.bar.run("systemctl --user stop tux2mac")
     else if (id === "start") root.bar.run(startCommand)
     // The clipboard switch stays open so the new state is visible.
     if (id !== "clipboard") root.close()
@@ -119,13 +119,13 @@ Panel {
     tooltipText: {
       if (root.opened) return ""
       if (root.transfer) return "Sende " + root.transfer.name + " … " + root.transferPercent + " %"
-      if (!root.running) return "netkvm aus – Klick startet"
-      if (!root.connected) return "netkvm: verbinde mit " + root.state.host + " …"
+      if (!root.running) return "tux2mac aus – Klick startet"
+      if (!root.connected) return "tux2mac: verbinde mit " + root.state.host + " …"
       return root.statusText() + " (Klick oder Ctrl+Alt+M wechselt)\nRechtsklick: Menü · Dateien hierher ziehen: an den Mac senden"
     }
     onPressed: function(b) {
       if (b === Qt.RightButton) root.toggle()
-      else if (root.running) Quickshell.execDetached([root.netkvm, "toggle"])
+      else if (root.running) Quickshell.execDetached([root.tux2mac, "toggle"])
       else root.bar.run(root.startCommand)
     }
   }
@@ -171,7 +171,7 @@ Panel {
         spacing: Style.space(8)
 
         PanelSectionHeader {
-          text: "NETKVM"
+          text: "TUX2MAC"
           foreground: root.bar.foreground
           fontFamily: root.bar.fontFamily
         }

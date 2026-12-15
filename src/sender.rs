@@ -45,7 +45,7 @@ enum Event {
     Input(Vec<Msg>),
     DeviceGone(String),
     Connected(Conn),
-    /// Switch requested via the control socket (`netkvm toggle`).
+    /// Switch requested via the control socket (`tux2mac toggle`).
     Toggle,
 }
 
@@ -244,7 +244,7 @@ struct SenderEvents {
 }
 
 fn notify(urgency: &str, title: &str, body: &str) {
-    data::spawn_quiet("notify-send", &["-a", "netkvm", "-u", urgency, title, body]);
+    data::spawn_quiet("notify-send", &["-a", "tux2mac", "-u", urgency, title, body]);
 }
 
 impl Events for SenderEvents {
@@ -276,7 +276,7 @@ impl Events for SenderEvents {
     }
 
     fn failed(&self, message: &str) {
-        notify("critical", "netkvm: Senden fehlgeschlagen", message);
+        notify("critical", "tux2mac: Senden fehlgeschlagen", message);
     }
 }
 
@@ -288,17 +288,17 @@ fn runtime_dir() -> PathBuf {
 
 /// The bar widget watches this file.
 fn status_path() -> PathBuf {
-    runtime_dir().join("netkvm.json")
+    runtime_dir().join("tux2mac.json")
 }
 
 pub fn control_socket_path() -> PathBuf {
-    runtime_dir().join("netkvm.sock")
+    runtime_dir().join("tux2mac.sock")
 }
 
 /// Sends commands to the running sender and prints its answer.
 pub fn control(lines: &[String]) -> Result<()> {
     let mut s = UnixStream::connect(control_socket_path())
-        .map_err(|e| anyhow::anyhow!("netkvm send is not running ({e})"))?;
+        .map_err(|e| anyhow::anyhow!("tux2mac send is not running ({e})"))?;
     for line in lines {
         writeln!(s, "{line}")?;
     }
@@ -307,7 +307,7 @@ pub fn control(lines: &[String]) -> Result<()> {
     BufReader::new(s).read_line(&mut reply)?;
     match reply.trim() {
         "ok" => Ok(()),
-        "" => bail!("no answer from netkvm send"),
+        "" => bail!("no answer from tux2mac send"),
         err => bail!("{}", err.trim_start_matches("error: ")),
     }
 }
@@ -520,7 +520,7 @@ pub fn run(opts: Options) -> Result<()> {
             .or_else(|_| {
                 // Left over from a crash, or another instance is running.
                 if UnixStream::connect(control_socket_path()).is_ok() {
-                    bail!("netkvm send is already running");
+                    bail!("tux2mac send is already running");
                 }
                 std::fs::remove_file(control_socket_path())?;
                 Ok(UnixListener::bind(control_socket_path())?)

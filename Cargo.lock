@@ -483,22 +483,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "netkvm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "core-foundation",
- "core-graphics",
- "evdev",
- "libc",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "snow",
-]
-
-[[package]]
 name = "nix"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -727,6 +711,22 @@ name = "tap"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
+
+[[package]]
+name = "tux2mac"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "core-foundation",
+ "core-graphics",
+ "evdev",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "snow",
+]
 
 [[package]]
 name = "typenum"

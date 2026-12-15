@@ -96,7 +96,7 @@ fn default_key_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
-    base.join("netkvm").join("key")
+    base.join("tux2mac").join("key")
 }
 
 fn main() -> Result<()> {

@@ -83,7 +83,7 @@ impl Events for NotifyEvents {
 fn notify(title: &str, body: &str) {
     let q = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let script = format!(
-        "display notification \"{}\" with title \"netkvm\" subtitle \"{}\"",
+        "display notification \"{}\" with title \"tux2mac\" subtitle \"{}\"",
         q(body),
         q(title)
     );
@@ -94,7 +94,7 @@ fn notify(title: &str, body: &str) {
 fn notify(title: &str, body: &str) {
     data::spawn_quiet(
         "notify-send",
-        &["-a", "netkvm", &format!("netkvm: {title}"), body],
+        &["-a", "tux2mac", &format!("tux2mac: {title}"), body],
     );
 }
 

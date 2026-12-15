@@ -3,10 +3,10 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>de.leo.netkvm</string>
+    <string>de.leo.tux2mac</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/YOUR_USER/.local/bin/netkvm</string>
+        <string>/Users/YOUR_USER/.local/bin/tux2mac</string>
         <string>recv</string>
     </array>
     <key>RunAtLoad</key>
@@ -16,8 +16,8 @@
     <key>ThrottleInterval</key>
     <integer>5</integer>
     <key>StandardOutPath</key>
-    <string>/tmp/netkvm.log</string>
+    <string>/tmp/tux2mac.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/netkvm.log</string>
+    <string>/tmp/tux2mac.log</string>
 </dict>
 </plist>

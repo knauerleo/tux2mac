@@ -1,11 +1,11 @@
 #!/bin/bash
-# Sends files to the Mac via the running netkvm sender.
-#   netkvm-send PATH...   send these (from drag & drop)
-#   netkvm-send           pick files with a dialog first
+# Sends files to the Mac via the running tux2mac sender.
+#   tux2mac-send PATH...   send these (from drag & drop)
+#   tux2mac-send           pick files with a dialog first
 # Errors (e.g. not connected) end up as a notification, since nobody sees
 # the output of a command started from the bar.
 
-netkvm="$HOME/.local/bin/netkvm"
+tux2mac="$HOME/.local/bin/tux2mac"
 
 if [ $# -eq 0 ]; then
   picked=$(zenity --file-selection --multiple --separator=$'\n' \
@@ -14,7 +14,7 @@ if [ $# -eq 0 ]; then
   set -- "${files[@]}"
 fi
 
-if ! out=$("$netkvm" send-file "$@" 2>&1); then
-  notify-send -a netkvm -u critical "netkvm: Senden fehlgeschlagen" "$out"
+if ! out=$("$tux2mac" send-file "$@" 2>&1); then
+  notify-send -a tux2mac -u critical "tux2mac: Senden fehlgeschlagen" "$out"
   exit 1
 fi

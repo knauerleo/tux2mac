@@ -1,0 +1,12 @@
+[Unit]
+Description=tux2mac: share keyboard and mouse with the Mac
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/tux2mac send my-mac.local
+ExecStopPost=/usr/bin/rm -f %t/tux2mac.json %t/tux2mac.sock
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

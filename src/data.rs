@@ -401,7 +401,7 @@ fn read_loop(
                                 std::fs::create_dir_all(parent)?;
                             }
                             let mut part = dest.clone().into_os_string();
-                            part.push(".netkvm-part");
+                            part.push(".tux2mac-part");
                             let part = PathBuf::from(part);
                             let file = File::create(&part)
                                 .with_context(|| format!("{}", part.display()))?;
@@ -504,7 +504,7 @@ mod tests {
 
     #[test]
     fn safe_dest_rejects_escapes() {
-        let dir = Path::new("/nonexistent-netkvm-test");
+        let dir = Path::new("/nonexistent-tux2mac-test");
         assert!(safe_dest(dir, "../x").is_err());
         assert!(safe_dest(dir, "/etc/passwd").is_err());
         assert!(safe_dest(dir, "").is_err());
@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn clipboard_and_files_both_ways() {
-        let tmp = std::env::temp_dir().join(format!("netkvm-test-{}", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!("tux2mac-test-{}", std::process::id()));
         let (src, pc_dl, mac_dl) = (tmp.join("src"), tmp.join("pc"), tmp.join("mac"));
         for d in [&src, &pc_dl, &mac_dl] {
             std::fs::create_dir_all(d).unwrap();
